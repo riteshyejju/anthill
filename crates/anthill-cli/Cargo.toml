@@ -16,7 +16,9 @@ workspace = true
 
 [dependencies]
 anthill-core = { path = "../anthill-core" }
+anthill-sandbox = { path = "../anthill-sandbox" }
 anthill-trail = { path = "../anthill-trail" }
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
+tokio.workspace = true

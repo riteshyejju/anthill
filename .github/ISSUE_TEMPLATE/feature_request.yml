@@ -1,0 +1,38 @@
+name: Feature Request
+description: Propose a new capability or architectural change for anthill.
+title: "feat(<scope>): "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What problem does this solve for running queen/chamber swarms over trail.jsonl?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the CLI, config (`anthill.toml`), or trait API you envision.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Primary Crate / Scope
+      options:
+        - core
+        - trail
+        - sandbox
+        - runner
+        - queen
+        - cli
+        - docs / ci
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any trade-offs or alternative designs you considered.
