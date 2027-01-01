@@ -16,6 +16,12 @@ pub enum AnthillError {
 
     #[error("trail integrity error at line {line}: {reason}")]
     TrailIntegrity { line: usize, reason: String },
+
+    #[error("sandbox error: {0}")]
+    Sandbox(String),
+
+    #[error("command timed out after {0}s")]
+    Timeout(u64),
 }
 
 pub type Result<T> = std::result::Result<T, AnthillError>;

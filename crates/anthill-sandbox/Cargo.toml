@@ -1,0 +1,21 @@
+[package]
+name = "anthill-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Pluggable sandbox trait with Git worktree and Docker chamber backends for anthill."
+
+[lints]
+workspace = true
+
+[dependencies]
+anthill-core = { path = "../anthill-core" }
+async-trait.workspace = true
+bollard.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
