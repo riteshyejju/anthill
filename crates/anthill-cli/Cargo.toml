@@ -1,0 +1,22 @@
+[package]
+name = "anthill-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "CLI for anthill — a sandboxed multi-agent swarm harness over trail.jsonl."
+
+[[bin]]
+name = "anthill"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anthill-core = { path = "../anthill-core" }
+anthill-trail = { path = "../anthill-trail" }
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true

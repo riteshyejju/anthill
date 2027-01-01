@@ -1,0 +1,16 @@
+[package]
+name = "anthill-trail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Append-only JSONL message broker (trail.jsonl) with flock writers and atomic byte-offset cursors."
+
+[lints]
+workspace = true
+
+[dependencies]
+anthill-core = { path = "../anthill-core" }
+serde_json.workspace = true
+tempfile.workspace = true
