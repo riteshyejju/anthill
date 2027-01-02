@@ -1,5 +1,6 @@
 pub mod docker;
 pub mod git;
+pub mod proxy;
 pub mod worktree;
 
 use std::collections::BTreeMap;
@@ -10,6 +11,7 @@ use anthill_core::{AnthillError, NetworkMode, Result, SandboxKind};
 use async_trait::async_trait;
 
 pub use docker::DockerSandbox;
+pub use proxy::{AllowlistProxy, RunningProxy, is_host_allowed};
 pub use worktree::WorktreeSandbox;
 
 /// Mount point for a chamber's Git worktree inside a Docker container.
@@ -40,6 +42,7 @@ pub struct SandboxSpec {
     pub trail_dir: PathBuf,
     pub read_only: bool,
     pub network: NetworkMode,
+    pub network_allowlist: Vec<String>,
     pub docker_image: Option<String>,
     pub memory_bytes: Option<i64>,
     pub nano_cpus: Option<i64>,
@@ -62,6 +65,8 @@ pub struct SandboxHandle {
     pub keep_branch: bool,
     pub env: BTreeMap<String, String>,
     pub container_id: Option<String>,
+    pub network_name: Option<String>,
+    pub proxy_addr: Option<String>,
 }
 
 /// Command request executed inside a prepared sandbox.

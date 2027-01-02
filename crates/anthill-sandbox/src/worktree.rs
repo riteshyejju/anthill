@@ -44,6 +44,8 @@ impl Sandbox for WorktreeSandbox {
             keep_branch: spec.keep_branch,
             env: spec.env.clone(),
             container_id: None,
+            network_name: None,
+            proxy_addr: None,
         })
     }
 
@@ -129,6 +131,7 @@ mod tests {
             trail_dir: trail.to_path_buf(),
             read_only: false,
             network: NetworkMode::Allowlist,
+            network_allowlist: Vec::new(),
             docker_image: None,
             memory_bytes: None,
             nano_cpus: None,
