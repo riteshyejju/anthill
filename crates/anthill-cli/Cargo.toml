@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 anthill-core = { path = "../anthill-core" }
+anthill-runner = { path = "../anthill-runner" }
 anthill-sandbox = { path = "../anthill-sandbox" }
 anthill-trail = { path = "../anthill-trail" }
 anyhow.workspace = true

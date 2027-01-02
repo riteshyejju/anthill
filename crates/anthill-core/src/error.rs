@@ -22,6 +22,15 @@ pub enum AnthillError {
 
     #[error("command timed out after {0}s")]
     Timeout(u64),
+
+    #[error("runner error: {0}")]
+    Runner(String),
+
+    #[error("provider error: {0}")]
+    Provider(String),
+
+    #[error("mcp error: {0}")]
+    Mcp(String),
 }
 
 pub type Result<T> = std::result::Result<T, AnthillError>;

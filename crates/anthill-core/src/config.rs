@@ -53,6 +53,18 @@ impl AnthillConfig {
                     "chambers.{name}.docker_image is required when sandbox = \"docker\""
                 )));
             }
+            for host in &chamber.network_allowlist {
+                let trimmed = host.trim();
+                if trimmed.is_empty()
+                    || trimmed.contains("://")
+                    || trimmed.contains('/')
+                    || trimmed.chars().any(char::is_whitespace)
+                {
+                    return Err(AnthillError::Config(format!(
+                        "chambers.{name}.network_allowlist entry '{host}' must be a bare hostname or *.domain pattern"
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -84,6 +96,8 @@ pub struct ChamberConfig {
     pub docker_image: Option<String>,
     #[serde(default)]
     pub network: NetworkMode,
+    #[serde(default)]
+    pub network_allowlist: Vec<String>,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default = "default_max_turns")]

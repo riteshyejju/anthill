@@ -19,10 +19,10 @@ cargo test --workspace
 | Crate | Responsibility |
 | :--- | :--- |
 | `anthill-core` | Domain models, `anthill.toml` config schema, `Message` envelopes, and `AnthillError` |
-| `anthill-trail` | Append-only `trail.jsonl` message broker, advisory file locking, atomic cursors, and verification |
-| `anthill-sandbox` | Pluggable `Sandbox` trait, `WorktreeSandbox`, and `DockerSandbox` (`bollard`) |
-| `anthill-cli` | `anthill` CLI binary (`init`, `trail`, `sandbox`) |
-| `anthill-runner` *(planned)* | Native multi-provider LLM loop + external CLI adapters (`claude`, `codex`, `gemini`) |
+| `anthill-trail` | Append-only `trail.jsonl` message broker, advisory file locking, atomic cursors, verification, and stdio MCP server |
+| `anthill-sandbox` | Pluggable `Sandbox` trait, `WorktreeSandbox`, `DockerSandbox` (`bollard`), and `AllowlistProxy` |
+| `anthill-runner` | `AgentRunner` trait, `NativeRunner` (OpenAI-compat, Anthropic, Gemini + sandbox tools), and `CliRunner` (`claude`, `codex`, `gemini`) |
+| `anthill-cli` | `anthill` CLI binary (`init`, `trail`, `sandbox`, `chamber`) |
 | `anthill-queen` *(planned)* | Coordinator, DAG scheduler, handoff routing, heartbeat watchdog, and merge gate |
 
 ## Vocabulary & Naming Conventions

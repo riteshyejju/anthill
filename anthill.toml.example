@@ -21,6 +21,7 @@ model = "gpt-5.3-codex"
 sandbox = "docker"
 docker_image = "rust:1.89-slim"
 network = "allowlist"
+network_allowlist = ["api.openai.com"]
 max_turns = 40
 
 [chambers.critic]

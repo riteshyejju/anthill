@@ -1,12 +1,19 @@
 use std::collections::BTreeMap;
+use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
-use anthill_core::{Cursor, Message, MessageKind, NetworkMode, NewMessage, SandboxKind};
+use anthill_core::{
+    AnthillConfig, ChamberConfig, Cursor, Message, MessageKind, NetworkMode, NewMessage,
+    RunnerKind, SandboxKind,
+};
+use anthill_runner::{AgentRunner, CliRunner, NativeRunner, RunTaskRequest, build_provider};
 use anthill_sandbox::{DockerSandbox, ExecRequest, Sandbox, SandboxSpec, WorktreeSandbox};
 use anthill_trail::TrailStore;
-use anyhow::{Context, Result, bail};
+use anthill_trail::mcp::TrailMcpServer;
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
 
@@ -45,6 +52,11 @@ enum Commands {
     Sandbox {
         #[command(subcommand)]
         action: SandboxCommand,
+    },
+    /// Execute tasks inside configured chambers from anthill.toml.
+    Chamber {
+        #[command(subcommand)]
+        action: ChamberCommand,
     },
 }
 
@@ -109,6 +121,15 @@ enum TrailCommand {
         #[arg(long, default_value = DEFAULT_TRAIL_DIR)]
         trail: PathBuf,
     },
+    /// Serve trail.jsonl tools over stdio Model Context Protocol (MCP) JSON-RPC 2.0.
+    Mcp {
+        /// Run directory containing trail.jsonl.
+        #[arg(long, default_value = DEFAULT_TRAIL_DIR)]
+        trail: PathBuf,
+        /// Actor identity attached to posted messages and cursor state.
+        #[arg(long, default_value = "chamber:default")]
+        actor: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -171,9 +192,12 @@ enum SandboxCommand {
         /// Mount the chamber workspace read-only (Docker) and set ANTHILL_READ_ONLY=1.
         #[arg(long)]
         read_only: bool,
-        /// Network policy for Docker chambers (allowlist fails closed to none in Phase 2).
+        /// Network policy for Docker chambers.
         #[arg(long, value_enum, default_value_t = CliNetworkMode::Allowlist)]
         network: CliNetworkMode,
+        /// Hostname or *.domain pattern allowed when --network allowlist is active (repeatable).
+        #[arg(long = "allow-host")]
+        allow_hosts: Vec<String>,
         /// Preserve the generated chamber branch after teardown.
         #[arg(long)]
         keep_branch: bool,
@@ -186,6 +210,42 @@ enum SandboxCommand {
         /// Command and arguments to run inside the sandbox (after `--`).
         #[arg(required = true, last = true)]
         cmd: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ChamberCommand {
+    /// Run a task in a named chamber configured in anthill.toml.
+    Run {
+        /// Path to anthill.toml configuration file.
+        #[arg(long, default_value = DEFAULT_CONFIG_FILE)]
+        config: PathBuf,
+        /// Chamber name under [chambers.<name>] in anthill.toml.
+        #[arg(long)]
+        chamber: String,
+        /// Task identifier recorded in trail.jsonl.
+        #[arg(long, default_value = "T-001")]
+        task_id: String,
+        /// Path to the Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Run directory containing trail.jsonl.
+        #[arg(long, default_value = DEFAULT_TRAIL_DIR)]
+        trail: PathBuf,
+        /// Run identifier used for worktree/branch/container naming.
+        #[arg(long, default_value = "cli")]
+        run_id: String,
+        /// Base Git ref to branch the chamber worktree from.
+        #[arg(long, default_value = "HEAD")]
+        base_ref: String,
+        /// Preserve the generated chamber branch after teardown.
+        #[arg(long)]
+        keep_branch: bool,
+        /// Print the unified diff of chamber changes before teardown.
+        #[arg(long)]
+        show_diff: bool,
+        /// Task prompt handed to the chamber agent.
+        prompt: String,
     },
 }
 
@@ -218,6 +278,7 @@ async fn main() -> Result<()> {
                 json,
             } => cmd_tail(&trail, poll_ms, json).await,
             TrailCommand::Verify { trail } => cmd_verify(&trail),
+            TrailCommand::Mcp { trail, actor } => cmd_mcp(&trail, actor).await,
         },
         Commands::Sandbox { action } => match action {
             SandboxCommand::Exec {
@@ -230,6 +291,7 @@ async fn main() -> Result<()> {
                 image,
                 read_only,
                 network,
+                allow_hosts,
                 keep_branch,
                 show_diff,
                 timeout_secs,
@@ -245,6 +307,7 @@ async fn main() -> Result<()> {
                     image,
                     read_only,
                     network.into(),
+                    allow_hosts,
                     keep_branch,
                     show_diff,
                     timeout_secs,
@@ -253,10 +316,38 @@ async fn main() -> Result<()> {
                 .await
             }
         },
+        Commands::Chamber { action } => match action {
+            ChamberCommand::Run {
+                config,
+                chamber,
+                task_id,
+                repo,
+                trail,
+                run_id,
+                base_ref,
+                keep_branch,
+                show_diff,
+                prompt,
+            } => {
+                cmd_chamber_run(
+                    &config,
+                    &chamber,
+                    task_id,
+                    repo,
+                    trail,
+                    run_id,
+                    base_ref,
+                    keep_branch,
+                    show_diff,
+                    prompt,
+                )
+                .await
+            }
+        },
     }
 }
 
-fn cmd_init(trail: &PathBuf, force: bool) -> Result<()> {
+fn cmd_init(trail: &Path, force: bool) -> Result<()> {
     let config_path = PathBuf::from(DEFAULT_CONFIG_FILE);
     if !config_path.exists() || force {
         fs::write(&config_path, EXAMPLE_CONFIG)
@@ -275,7 +366,7 @@ fn cmd_init(trail: &PathBuf, force: bool) -> Result<()> {
 }
 
 fn cmd_post(
-    trail: &PathBuf,
+    trail: &Path,
     from: String,
     to: String,
     kind: &str,
@@ -302,7 +393,7 @@ fn cmd_post(
 }
 
 fn cmd_read(
-    trail: &PathBuf,
+    trail: &Path,
     since: Option<u64>,
     cursor_for: Option<&str>,
     limit: Option<usize>,
@@ -330,7 +421,7 @@ fn cmd_read(
     Ok(())
 }
 
-async fn cmd_tail(trail: &PathBuf, poll_ms: u64, json: bool) -> Result<()> {
+async fn cmd_tail(trail: &Path, poll_ms: u64, json: bool) -> Result<()> {
     let store = TrailStore::open_or_init(trail)?;
     let mut cursor = Cursor::default();
     let sleep = Duration::from_millis(poll_ms.max(50));
@@ -345,7 +436,7 @@ async fn cmd_tail(trail: &PathBuf, poll_ms: u64, json: bool) -> Result<()> {
     }
 }
 
-fn cmd_verify(trail: &PathBuf) -> Result<()> {
+fn cmd_verify(trail: &Path) -> Result<()> {
     let store = TrailStore::open_or_init(trail)?;
     let report = store.verify()?;
     println!(
@@ -355,6 +446,13 @@ fn cmd_verify(trail: &PathBuf) -> Result<()> {
         report.byte_len,
         store.trail_path().display()
     );
+    Ok(())
+}
+
+async fn cmd_mcp(trail: &Path, actor: String) -> Result<()> {
+    let store = TrailStore::open_or_init(trail)?;
+    let server = TrailMcpServer::new(store, actor);
+    server.serve_stdio().await?;
     Ok(())
 }
 
@@ -369,6 +467,7 @@ async fn cmd_sandbox_exec(
     docker_image: Option<String>,
     read_only: bool,
     network: NetworkMode,
+    network_allowlist: Vec<String>,
     keep_branch: bool,
     show_diff: bool,
     timeout_secs: u64,
@@ -386,6 +485,7 @@ async fn cmd_sandbox_exec(
         trail_dir,
         read_only,
         network,
+        network_allowlist,
         docker_image,
         memory_bytes: None,
         nano_cpus: None,
@@ -438,6 +538,129 @@ async fn cmd_sandbox_exec(
     }
 
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cmd_chamber_run(
+    config_path: &Path,
+    chamber_name: &str,
+    task_id: String,
+    repo_root: PathBuf,
+    trail_dir: PathBuf,
+    run_id: String,
+    base_ref: String,
+    keep_branch: bool,
+    show_diff: bool,
+    prompt: String,
+) -> Result<()> {
+    let cfg = AnthillConfig::load(config_path)
+        .with_context(|| format!("failed to load {}", config_path.display()))?;
+    let chamber_cfg = cfg.chambers.get(chamber_name).ok_or_else(|| {
+        anyhow!(
+            "chamber '{chamber_name}' not found in {}",
+            config_path.display()
+        )
+    })?;
+
+    let runner: Box<dyn AgentRunner> = build_chamber_runner(chamber_name, chamber_cfg)?;
+    let sandbox_env = scoped_cli_runner_env(chamber_cfg.runner);
+
+    let spec = SandboxSpec {
+        run_id,
+        chamber: chamber_name.to_string(),
+        repo_root,
+        base_ref,
+        trail_dir,
+        read_only: chamber_cfg.read_only,
+        network: chamber_cfg.network,
+        network_allowlist: chamber_cfg.network_allowlist.clone(),
+        docker_image: chamber_cfg.docker_image.clone(),
+        memory_bytes: None,
+        nano_cpus: None,
+        pids_limit: None,
+        keep_branch,
+        env: sandbox_env,
+    };
+
+    let sandbox: Box<dyn Sandbox> = match chamber_cfg.sandbox {
+        SandboxKind::Worktree => Box::new(WorktreeSandbox::new()),
+        SandboxKind::Docker => Box::new(DockerSandbox::connect_defaults()?),
+    };
+
+    let handle = sandbox.prepare(&spec).await?;
+    let trail = TrailStore::open_or_init(&handle.trail_dir)?;
+
+    let run_req = RunTaskRequest {
+        actor: format!("chamber:{chamber_name}"),
+        task_id,
+        prompt,
+        system_prompt: None,
+        model: chamber_cfg.model.clone(),
+        max_turns: chamber_cfg.max_turns,
+        read_only: chamber_cfg.read_only,
+    };
+
+    let run_result = runner.run_task(&run_req, &*sandbox, &handle, &trail).await;
+    let diff_result = if show_diff {
+        Some(sandbox.diff(&handle).await)
+    } else {
+        None
+    };
+
+    let teardown_result = sandbox.teardown(&handle).await;
+
+    let outcome = run_result?;
+    println!("{}", outcome.final_response);
+    eprintln!(
+        "[chamber:{chamber_name}] turns={} input_tokens={} output_tokens={} handoff={}",
+        outcome.turns_used,
+        outcome.total_usage.input_tokens,
+        outcome.total_usage.output_tokens,
+        outcome.handoff_target.as_deref().unwrap_or("none")
+    );
+
+    if let Some(diff_res) = diff_result {
+        let diff = diff_res?;
+        if !diff.is_empty() {
+            println!("{diff}");
+        }
+    }
+
+    teardown_result?;
+    Ok(())
+}
+
+fn build_chamber_runner(name: &str, cfg: &ChamberConfig) -> Result<Box<dyn AgentRunner>> {
+    match cfg.runner {
+        RunnerKind::Native => {
+            let provider_kind = cfg.provider.ok_or_else(|| {
+                anyhow!("chambers.{name}.provider is required when runner = \"native\"")
+            })?;
+            let provider = build_provider(provider_kind, cfg.base_url.as_deref())?;
+            Ok(Box::new(NativeRunner::new(Arc::from(provider))))
+        }
+        cli_kind => Ok(Box::new(CliRunner::new(cli_kind)?)),
+    }
+}
+
+/// Forward only the provider API key required by an external CLI runner inside the sandbox.
+fn scoped_cli_runner_env(runner: RunnerKind) -> BTreeMap<String, String> {
+    let keys: &[&str] = match runner {
+        RunnerKind::Native => &[],
+        RunnerKind::CliClaude => &["ANTHROPIC_API_KEY"],
+        RunnerKind::CliCodex => &["OPENAI_API_KEY"],
+        RunnerKind::CliGemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    };
+
+    let mut env_map = BTreeMap::new();
+    for key in keys {
+        if let Ok(val) = env::var(key)
+            && !val.trim().is_empty()
+        {
+            env_map.insert((*key).to_string(), val);
+        }
+    }
+    env_map
 }
 
 fn print_message(msg: &Message, json: bool) -> Result<()> {
