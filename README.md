@@ -10,8 +10,8 @@
 `anthill` is an open-source, zero-daemon harness for running fleets of coding agents in parallel sandboxes:
 
 - **Queen (Coordinator):** Decomposes goals into a task DAG, assigns tasks to chambers, routes handoffs, monitors heartbeats, and runs the merge/verification gate.
-- **Chambers (Sandboxed Workers):** Each task runs inside an isolated chamber behind a pluggable `Sandbox` trait — **Git worktrees** for fast local iteration, or **Docker containers** (`bollard`) for strong isolation.
-- **Trail (`trail.jsonl`):** Every message, task assignment, handoff, lease, and heartbeat is appended to a single human-inspectable NDJSON file (`trail.jsonl`) with OS file locking, lock-free byte-offset readers, torn-line safety, and atomic per-agent cursors. No Postgres, no Redis, no background broker daemon.
+- **Chambers (Sandboxed Workers):** Each task runs inside an isolated chamber behind a pluggable `Sandbox` trait — **Git worktrees** for fast local iteration, or **Docker containers** (`bollard`) with internal-only networking and domain-allowlist egress filtering.
+- **Trail (`trail.jsonl`):** Every message, task assignment, handoff, lease, and heartbeat is appended to a single human-inspectable NDJSON file (`trail.jsonl`) with OS file locking, lock-free byte-offset readers, torn-line safety, atomic per-agent cursors, and a built-in stdio MCP server (`anthill trail mcp`). No Postgres, no Redis, no background broker daemon.
 - **Pluggable Runners & Models:** Configure each chamber independently with either a **native multi-provider LLM loop** (OpenAI-compatible / OpenAI / OpenRouter / Ollama, Anthropic, Gemini) or an **external coding CLI** (`claude`, `codex`, `gemini`) connected to `trail.jsonl` via stdio MCP.
 
 ## Architecture
@@ -25,19 +25,19 @@ flowchart TD
     subgraph C1["Chamber: scout (Anthropic / Worktree)"]
         R1["NativeRunner / CliRunner"]
     end
-    subgraph C2["Chamber: builder (Codex / Docker)"]
+    subgraph C2["Chamber: builder (Codex / Docker + AllowlistProxy)"]
         R2["NativeRunner / CliRunner"]
     end
     subgraph C3["Chamber: critic (Gemini / Worktree)"]
         R3["NativeRunner / CliRunner"]
     end
 
-    Trail <--> R1
-    Trail <--> R2
-    Trail <--> R3
+    Trail <-->|"Native API or stdio MCP"| R1
+    Trail <-->|"Native API or stdio MCP"| R2
+    Trail <-->|"Native API or stdio MCP"| R3
 ```
 
-See [docs/architecture.md](docs/architecture.md) for full details on `trail.jsonl` concurrency invariants, `Sandbox` isolation guarantees, and why host `.git` metadata is never mounted inside Docker containers.
+See [docs/architecture.md](docs/architecture.md) for full details on `trail.jsonl` concurrency invariants, `Sandbox` isolation guarantees, `AllowlistProxy`, and `anthill-runner`.
 
 ## Status
 
@@ -47,10 +47,15 @@ See [docs/architecture.md](docs/architecture.md) for full details on `trail.json
   - CLI commands: `anthill init`, `anthill trail post`, `anthill trail read`, `anthill trail tail`, `anthill trail verify`
 - [x] **Phase 2 — Pluggable Sandboxes & OSS Governance** (`anthill-sandbox`)
   - Async `Sandbox` trait with `WorktreeSandbox` and `DockerSandbox` (`bollard`)
-  - Hardened container defaults (`cap_drop=ALL`, `no-new-privileges:true`, host worktree `uid:gid`, resource caps, fail-closed networking)
+  - Hardened container defaults (`cap_drop=ALL`, `no-new-privileges:true`, host worktree `uid:gid`, resource caps)
   - CLI command: `anthill sandbox exec`
   - `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, PR/issue templates, architecture docs, and GitHub Actions CI
-- [ ] **Phase 3:** `NativeRunner` (OpenAI-compat, Anthropic, Gemini) + `CliRunner` (`claude`, `codex`, `gemini`) + `anthill trail mcp` + Docker allowlist egress proxy
+- [x] **Phase 3 — Pluggable Runners, MCP Bridge & Allowlist Egress Proxy** (`anthill-runner`)
+  - `anthill trail mcp` stdio JSON-RPC 2.0 MCP server (`trail_post`, `trail_read`, `task_handoff`, `file_lease`)
+  - `NativeRunner` with `LlmProvider` adapters for OpenAI-compatible (OpenAI, OpenRouter, Ollama), Anthropic, and Gemini APIs + sandbox/trail tools
+  - `CliRunner` adapters for `claude`, `codex`, and `gemini` wired to `anthill trail mcp`
+  - `AllowlistProxy` HTTP + HTTPS `CONNECT` domain/wildcard filter over internal Docker bridge networks
+  - CLI command: `anthill chamber run`
 - [ ] **Phase 4:** `anthill-queen` coordinator, DAG scheduler, handoffs, heartbeats, and merge gate
 - [ ] **Phase 5:** `anthill watch` TUI (`ratatui`), deterministic replay, chamber base image, and release binaries
 
@@ -59,7 +64,7 @@ See [docs/architecture.md](docs/architecture.md) for full details on `trail.json
 ```bash
 cargo build --release
 
-# Initialize a colony config and local run directory
+# Initialize anthill.toml and a local trail.jsonl run directory
 cargo run -p anthill-cli -- init
 
 # Post a task assignment from the queen to a chamber
@@ -73,25 +78,23 @@ cargo run -p anthill-cli -- trail post \
 # Read messages (persisting an atomic cursor for chamber:builder)
 cargo run -p anthill-cli -- trail read --cursor-for chamber:builder
 
-# Follow live updates in another terminal
-cargo run -p anthill-cli -- trail tail
-
-# Verify JSONL validity and monotonic sequence numbers
-cargo run -p anthill-cli -- trail verify
-
-# Run a command inside an isolated Git worktree chamber and inspect its diff
-cargo run -p anthill-cli -- sandbox exec \
-  --kind worktree \
+# Run a single task in a configured chamber from anthill.toml (native LLM or external CLI)
+ANTHROPIC_API_KEY=... cargo run -p anthill-cli -- chamber run \
+  --chamber scout \
   --show-diff \
-  -- sh -c 'echo "hello from chamber" > note.txt && cat note.txt'
+  "Summarize the crate layout and hand off implementation notes to builder."
 
-# Run a command inside a hardened Docker chamber (network fails closed unless --network open)
+# Serve trail.jsonl tools over stdio MCP (for Claude Code, Codex, Gemini CLI, etc.)
+cargo run -p anthill-cli -- trail mcp --actor chamber:builder
+
+# Run a command inside a hardened Docker chamber with domain-allowlisted egress
 cargo run -p anthill-cli -- sandbox exec \
   --kind docker \
   --image alpine:3.21 \
-  --network none \
+  --network allowlist \
+  --allow-host api.openai.com \
   --show-diff \
-  -- sh -c 'echo "hello from docker" > docker.txt && ls -la /run/anthill'
+  -- sh -c 'echo "hello from docker" > docker.txt && env | grep -i proxy'
 ```
 
 ## Run Directory Layout
@@ -106,7 +109,7 @@ cargo run -p anthill-cli -- sandbox exec \
 
 ## Documentation & Governance
 
-- [Architecture Guide](docs/architecture.md) — colony design, `trail.jsonl` invariants, and sandbox isolation model
+- [Architecture Guide](docs/architecture.md) — colony design, `trail.jsonl` invariants, sandbox isolation, and runners
 - [Contributing Guide](CONTRIBUTING.md) — local setup, vocabulary, branch/commit/PR naming conventions, and required checks
 - [Code of Conduct](CODE_OF_CONDUCT.md) — community standards (Contributor Covenant v2.1)
 - [Security Policy](SECURITY.md) — private vulnerability reporting and sandbox threat model

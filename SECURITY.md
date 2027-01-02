@@ -30,7 +30,7 @@ Maintainers aim to acknowledge reports within **72 hours** and coordinate remedi
 | Backend | Threat Model & Guarantees |
 | :--- | :--- |
 | **`WorktreeSandbox`** | Lightweight, cooperative isolation for trusted local development and fast tests. Uses isolated Git worktrees, rejects path-traversal `workdir` values, strips ambient host environment variables down to a minimal safe baseline, and enforces execution timeouts. It is **not** a kernel security boundary against untrusted code. |
-| **`DockerSandbox`** | Strong isolation boundary for executing untrusted agent code. Runs each chamber in a dedicated container with `--cap-drop=ALL`, `no-new-privileges:true`, non-root `uid:gid` matched to the host worktree (on Unix), explicit memory / CPU / PID caps, and fail-closed networking (`network = "none"` until the Phase 3 allowlist egress proxy sidecar is implemented). |
+| **`DockerSandbox`** | Strong isolation boundary for executing untrusted agent code. Runs each chamber in a dedicated container with `--cap-drop=ALL`, `no-new-privileges:true`, non-root `uid:gid` matched to the host worktree (on Unix), explicit memory / CPU / PID caps, and enforced egress policy (`network = "none"` when offline or when `network_allowlist` is empty; internal-only Docker bridge network + host-gateway `AllowlistProxy` HTTP/CONNECT domain filter when `network_allowlist` is configured). |
 
 ### Key Security Invariants
 
